@@ -66,6 +66,7 @@ def main():
     matching = [p for p in projects if p["title"] == TITLE]
     if len(matching) > 1:
         raise RuntimeError("More than one matching project; resolve ambiguity first")
+    created = not matching
     if matching:
         p = matching[0]
     else:
@@ -82,12 +83,16 @@ def main():
     # Preserve existing option IDs and values; append only missing columns.
     existing = gql("""query($id:ID!){node(id:$id){... on ProjectV2SingleSelectField{
         options{id name color description}}}}""", {"id": status["id"]})["node"]["options"]
+    if created and any(o["name"] == "Todo" for o in existing):
+        existing = [dict(o, name="Backlog") if o["name"] == "Todo" else o for o in existing]
     names = {o["name"] for o in existing}
     missing = [s for s in STAGES if s not in names]
-    if missing:
+    if missing or created:
         colors = {"Backlog":"GRAY", "Ready":"BLUE", "In Progress":"YELLOW",
                   "Review":"PURPLE", "Validation":"ORANGE", "Blocked":"RED", "Done":"GREEN"}
         opts = existing + [{"name": s, "color": colors[s], "description": ""} for s in missing]
+        if created:
+            opts.sort(key=lambda o: STAGES.index(o["name"]) if o["name"] in STAGES else len(STAGES))
         gql("""mutation($id:ID!,$opts:[ProjectV2SingleSelectFieldOptionInput!]!){
             updateProjectV2Field(input:{fieldId:$id,singleSelectOptions:$opts}){
               projectV2Field{... on ProjectV2SingleSelectField{id}}}}""",
@@ -132,7 +137,8 @@ def main():
     for ident, i, m in sorted(canonical):
         url = i["url"]
         item = by_url.get(url)
-        if item is None:
+        is_new = item is None
+        if is_new:
             item = gh("project", "item-add", num, "--owner", OWNER, "--url", url,
                       "--format", "json", parse=True, mutation=True)
         itemid = item["id"]
@@ -142,11 +148,11 @@ def main():
                ... on ProjectV2ItemFieldSingleSelectValue{name field{... on ProjectV2SingleSelectField{name}}}
                ... on ProjectV2ItemFieldTextValue{text field{... on ProjectV2Field{name}}}
              }}}}}""", {"id":itemid})["node"]["fieldValues"]["nodes"]
-        filled = {v.get("field", {}).get("name"):v.get("name") or v.get("text") for v in current if v.get("field")}
+        filled = {v.get("field", {}).get("name"):v.get("name") or v.get("text") for v in current if v and v.get("field")}
         values = {"Status": "Done" if i["state"]=="CLOSED" else ("Ready" if ident==1 else "Backlog"),
                   "Fase":m["Fase"], "Prioridade":m["Prioridade"], "Área":m["Área"]}
         for name, value in values.items():
-            if filled.get(name):
+            if filled.get(name) and not (name == "Status" and is_new):
                 continue
             f = fs[name]
             if name == "Área":
